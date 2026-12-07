@@ -1,0 +1,1089 @@
+/* زيطة — core: state, storage, time math, router */
+(function () {
+  'use strict';
+
+  var RATE = 40; /* جنيه للساعة الكاملة */
+  var STORE_KEY = 'zita.v1';
+  var SCHEMA = 1;
+
+  var CATS = [
+    { id: 'hot', label: 'سخن' },
+    { id: 'cold', label: 'بارد' },
+    { id: 'soft', label: 'غازية' }
+  ];
+
+  /* المنيو مشروبات بس — أسعار بلال */
+  var DEFAULT_MENU = [
+    { id: 'm1', name: 'شاي', price: 15, cat: 'hot' },
+    { id: 'm2', name: 'قهوة تركي', price: 20, cat: 'hot' },
+    { id: 'm3', name: 'نسكافيه عادي', price: 20, cat: 'hot' },
+    { id: 'm4', name: 'نسكافيه بلبن', price: 35, cat: 'hot' },
+    { id: 'm5', name: 'سحلب', price: 30, cat: 'hot' },
+    { id: 'm6', name: 'سحلب بفواكه', price: 40, cat: 'hot' },
+    { id: 'm7', name: 'ينسون', price: 15, cat: 'hot' },
+    { id: 'm8', name: 'قرفة', price: 15, cat: 'hot' },
+    { id: 'm9', name: 'حلبة', price: 15, cat: 'hot' },
+    { id: 'm10', name: 'كركديه', price: 15, cat: 'hot' },
+    { id: 'm11', name: 'عصير — أي نوع', price: 45, cat: 'cold' },
+    { id: 'm12', name: 'بيبسي', price: 30, cat: 'soft' },
+    { id: 'm13', name: 'فيوري', price: 40, cat: 'soft' },
+    { id: 'm14', name: 'ماكس', price: 25, cat: 'soft' },
+    { id: 'm15', name: 'ريدبول', price: 60, cat: 'soft' },
+    { id: 'm16', name: 'مياه', price: 10, cat: 'soft' }
+  ];
+
+  var Z = {};
+  window.Z = Z;
+
+  Z.RATE = RATE;
+  Z.CATS = CATS;
+
+  /* ---------------- numbers & text ---------------- */
+
+  var AR = new Intl.NumberFormat('ar-EG', { maximumFractionDigits: 2 });
+
+  Z.num = function (n) { return AR.format(Number(n) || 0); };
+  Z.money = function (n) { return Z.num(n) + ' ج'; };
+
+  Z.pad = function (n) { return (n < 10 ? '0' : '') + n; };
+
+  /* 01:24:30 */
+  Z.timer = function (ms) {
+    if (!(ms > 0)) ms = 0;
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    return Z.pad(h) + ':' + Z.pad(m) + ':' + Z.pad(s % 60);
+  };
+
+  /* 01:24 */
+  Z.timerHM = function (ms) {
+    if (!(ms > 0)) ms = 0;
+    var s2 = Math.floor(ms / 1000);
+    return Z.pad(Math.floor(s2 / 3600)) + ':' + Z.pad(Math.floor((s2 % 3600) / 60));
+  };
+
+  /* 2:44 م */
+  Z.clockText = function (d) {
+    var h = d.getHours();
+    var m = d.getMinutes();
+    var suffix = h < 12 ? 'ص' : 'م';
+    var h12 = h % 12; if (h12 === 0) h12 = 12;
+    return h12 + ':' + Z.pad(m) + ' ' + suffix;
+  };
+
+  /* 1:20 م */
+  Z.timeOf = function (ts) { return Z.clockText(new Date(ts)); };
+
+  /* ساعة كاملة / ساعتين كاملين / ٣ ساعات كاملة */
+  Z.hoursLabel = function (h) {
+    if (h === 1) return 'ساعة كاملة';
+    if (h === 2) return 'ساعتين كاملين';
+    if (h >= 3 && h <= 10) return Z.num(h) + ' ساعات كاملة';
+    return Z.num(h) + ' ساعة';
+  };
+
+  /* ١ ساعة / ساعتين / ٤ ساعات */
+  Z.hoursCount = function (h) {
+    if (h === 1) return 'ساعة';
+    if (h === 2) return 'ساعتين';
+    if (h >= 3 && h <= 10) return 'ساعات';
+    return 'ساعة';
+  };
+
+  Z.uid = function () {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  };
+
+  /* ---------------- state ---------------- */
+
+  function emptyState() {
+    return {
+      schema: SCHEMA,
+      createdAt: Date.now(),
+      rooms: [1, 2, 3, 4].map(function (i) {
+        return { id: i, name: 'غرفة ' + Z.num(i), startedAt: null, orders: [] };
+      }),
+      menu: DEFAULT_MENU.map(function (m) { return { id: m.id, name: m.name, price: m.price, cat: m.cat, available: true }; }),
+      expenses: [],
+      expenseCats: ['خامات', 'استهلاك'],
+      bills: [],
+      demo: false
+    };
+  }
+  Z.emptyState = emptyState;
+
+  function dayStart(ts) {
+    var d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  Z.dayStart = dayStart;
+
+  function demoState() {
+    var s = emptyState();
+    var now = Date.now();
+    s.demo = true;
+
+    /* غرفة ١ شغالة من ساعة و٢٤ دقيقة + ٣ أصناف (زي شاشة الخطة) */
+    s.rooms[0].startedAt = now - 84 * 60000;
+    s.rooms[0].orders = [
+      { id: Z.uid(), itemId: 'm1', name: 'شاي', price: 15, qty: 1, at: now - 80 * 60000 },
+      { id: Z.uid(), itemId: 'm2', name: 'قهوة تركي', price: 20, qty: 1, at: now - 70 * 60000 },
+      { id: Z.uid(), itemId: 'm12', name: 'بيبسي', price: 30, qty: 1, at: now - 40 * 60000 }
+    ];
+
+    /* غرفة ٣ شغالة من ١٢ دقيقة */
+    s.rooms[2].startedAt = now - 12 * 60000;
+
+    /* حساب مقفول النهارده */
+    var closed = Math.max(dayStart(now) + 30 * 60000, now - 130 * 60000);
+    var started = closed - 70 * 60000;
+    s.bills.push({
+      id: Z.uid(),
+      roomId: 2,
+      roomName: 'غرفة ' + Z.num(2),
+      startedAt: started,
+      closedAt: closed,
+      minutes: 70,
+      hours: 2,
+      timeAmount: 80,
+      orders: [
+        { name: 'نسكافيه بلبن', price: 35, qty: 1 },
+        { name: 'مياه', price: 10, qty: 1 }
+      ],
+      ordersAmount: 45,
+      total: 125,
+      payment: 'نقدي'
+    });
+
+    s.expenses = [
+      { id: Z.uid(), title: 'شاي وبن', amount: 80, cat: 'خامات', at: now - 6 * 3600000 },
+      { id: Z.uid(), title: 'عصير', amount: 40, cat: 'خامات', at: now - 5 * 3600000 },
+      { id: Z.uid(), title: 'أكواب ومياه', amount: 30, cat: 'استهلاك', at: now - 4 * 3600000 }
+    ];
+    return s;
+  }
+
+  function normalize(data) {
+    var s = emptyState();
+    if (!data || typeof data !== 'object') return s;
+    if (Array.isArray(data.rooms) && data.rooms.length) {
+      s.rooms = data.rooms.slice(0, 8).map(function (r, i) {
+        return {
+          id: r.id || i + 1,
+          name: r.name || 'غرفة ' + Z.num(i + 1),
+          startedAt: r.startedAt || null,
+          orders: Array.isArray(r.orders) ? r.orders : []
+        };
+      });
+    }
+    if (Array.isArray(data.menu) && data.menu.length) s.menu = data.menu;
+    if (Array.isArray(data.expenses)) s.expenses = data.expenses;
+    if (Array.isArray(data.expenseCats) && data.expenseCats.length) s.expenseCats = data.expenseCats;
+    if (Array.isArray(data.bills)) s.bills = data.bills;
+    s.demo = !!data.demo;
+    s.createdAt = data.createdAt || Date.now();
+    return s;
+  }
+  Z.normalize = normalize;
+
+  function save() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(Z.state));
+    } catch (e) {
+      Z.toast('مش قادر أحفظ على الموبايل — المساحة مليانة');
+    }
+  }
+  Z.save = save;
+
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(STORE_KEY); } catch (e) { raw = null; }
+    if (!raw) return null;
+    try { return normalize(JSON.parse(raw)); } catch (e) { return null; }
+  }
+
+  Z.state = load() || demoState();
+  if (!localStorage.getItem(STORE_KEY)) save();
+
+  Z.ui = {
+    tab: 'rooms',
+    view: { name: 'rooms' },
+    stack: [{ name: 'rooms' }],
+    filter: 'all',
+    menuEdit: false,
+    addMode: null,
+    draft: {},
+    expFilter: 'all',
+    notice: true
+  };
+
+  /* ---------------- time math ---------------- */
+
+  Z.elapsed = function (room) {
+    if (!room || !room.startedAt) return 0;
+    return Math.max(0, Date.now() - room.startedAt);
+  };
+
+  /* أي ساعة تبدأ بتتحسب كاملة */
+  Z.hoursFor = function (ms) {
+    return Math.max(1, Math.ceil(ms / 3600000));
+  };
+
+  Z.roomTotals = function (room) {
+    var ms = Z.elapsed(room);
+    var ordersAmount = (room.orders || []).reduce(function (a, o) { return a + o.price * o.qty; }, 0);
+    var hours = room.startedAt ? Z.hoursFor(ms) : 0;
+    var timeAmount = hours * RATE;
+    return {
+      ms: ms,
+      hours: hours,
+      timeAmount: timeAmount,
+      ordersAmount: ordersAmount,
+      ordersCount: (room.orders || []).length,
+      total: timeAmount + ordersAmount
+    };
+  };
+
+  Z.todayReport = function () {
+    var from = dayStart(Date.now());
+    var bills = Z.state.bills.filter(function (b) { return b.closedAt >= from; });
+    var exps = Z.state.expenses.filter(function (e) { return e.at >= from; });
+    var roomRev = 0, cafeRev = 0, hours = 0;
+    bills.forEach(function (b) {
+      roomRev += b.timeAmount || 0;
+      cafeRev += b.ordersAmount || 0;
+      hours += b.hours || 0;
+    });
+    var exp = exps.reduce(function (a, e) { return a + (Number(e.amount) || 0); }, 0);
+    return {
+      bills: bills,
+      expenses: exps,
+      roomRev: roomRev,
+      cafeRev: cafeRev,
+      expensesTotal: exp,
+      hours: hours,
+      net: roomRev + cafeRev - exp
+    };
+  };
+
+  /* ---------------- router ---------------- */
+
+  Z.nav = function (view) {
+    Z.ui.stack.push(view);
+    Z.ui.view = view;
+    try { history.pushState({ i: Z.ui.stack.length }, ''); } catch (e) {}
+    Z.render();
+  };
+
+  Z.back = function () {
+    if (Z.ui.stack.length > 1) {
+      try { history.back(); return; } catch (e) {}
+      Z.ui.stack.pop();
+      Z.ui.view = Z.ui.stack[Z.ui.stack.length - 1];
+      Z.render();
+    } else {
+      Z.setTab('rooms');
+    }
+  };
+
+  Z.setTab = function (tab) {
+    Z.ui.tab = tab;
+    Z.ui.stack = [{ name: tab }];
+    Z.ui.view = { name: tab };
+    Z.ui.menuEdit = false;
+    Z.ui.addMode = null;
+    Z.ui.draft = {};
+    Z.render();
+  };
+
+  window.addEventListener('popstate', function () {
+    if (Z.ui.stack.length > 1) {
+      Z.ui.stack.pop();
+      Z.ui.view = Z.ui.stack[Z.ui.stack.length - 1];
+      Z.ui.menuEdit = false;
+      Z.ui.addMode = null;
+      Z.render();
+    }
+  });
+
+  /* ---------------- rendering ---------------- */
+
+  Z.el = function (sel) { return document.querySelector(sel); };
+
+  Z.toast = function (msg) {
+    var t = document.getElementById('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(Z._toastT);
+    Z._toastT = setTimeout(function () { t.hidden = true; }, 2200);
+  };
+
+  Z.render = function () {
+    var v = Z.ui.view;
+    var html = '';
+    if (v.name === 'room') html = Z.views.room(v.roomId);
+    else if (v.name === 'menu') html = Z.views.menu();
+    else if (v.name === 'bill') html = Z.views.bill(v.billId);
+    else if (v.name === 'reports') html = Z.views.reports();
+    else html = Z.views.rooms();
+
+    var view = document.getElementById('view');
+    view.innerHTML = html;
+
+    var tabs = document.querySelectorAll('.tab');
+    for (var i = 0; i < tabs.length; i++) {
+      var on = tabs[i].getAttribute('data-tab') === Z.ui.tab;
+      tabs[i].classList.toggle('active', on);
+    }
+    Z.tick();
+  };
+
+  /* ---------------- live tick ---------------- */
+
+  function updateClock() {
+    var c = document.getElementById('clock');
+    if (c) c.textContent = Z.clockText(new Date());
+  }
+
+  Z.tick = function () {
+    updateClock();
+    var nodes = document.querySelectorAll('[data-timer]');
+    for (var i = 0; i < nodes.length; i++) {
+      var id = Number(nodes[i].getAttribute('data-room'));
+      var room = Z.room(id);
+      var ms2 = room && room.startedAt ? Z.elapsed(room) : 0;
+      nodes[i].textContent = nodes[i].getAttribute('data-hm') ? Z.timerHM(ms2) : Z.timer(ms2);
+    }
+    var amts = document.querySelectorAll('[data-amt]');
+    for (var j = 0; j < amts.length; j++) {
+      var rid = Number(amts[j].getAttribute('data-room'));
+      var r2 = Z.room(rid);
+      amts[j].textContent = r2 && r2.startedAt ? Z.money(Z.roomTotals(r2).timeAmount) : '';
+    }
+    var hrs = document.querySelectorAll('[data-hours]');
+    for (var k = 0; k < hrs.length; k++) {
+      var rid3 = Number(hrs[k].getAttribute('data-room'));
+      var r3 = Z.room(rid3);
+      if (r3 && r3.startedAt) {
+        hrs[k].textContent = 'الوقت — ' + Z.hoursLabel(Z.roomTotals(r3).hours);
+      }
+    }
+  };
+
+  Z.room = function (id) {
+    for (var i = 0; i < Z.state.rooms.length; i++) {
+      if (Z.state.rooms[i].id === Number(id)) return Z.state.rooms[i];
+    }
+    return null;
+  };
+
+  Z.item = function (id) {
+    for (var i = 0; i < Z.state.menu.length; i++) {
+      if (Z.state.menu[i].id === id) return Z.state.menu[i];
+    }
+    return null;
+  };
+
+  setInterval(function () {
+    if (Z.ui.view.name === 'bill') return; /* الحساب واقف بعد القفل */
+    Z.tick();
+  }, 1000);
+
+  /* service worker */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+})();
+/* زيطة — screens */
+(function () {
+  'use strict';
+  var Z = window.Z;
+  Z.views = {};
+
+  function head(title, sub, right) {
+    return '<div class="screen-head"><div><h1>' + title + '</h1>' +
+      (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>' +
+      (right || '') + '</div>';
+  }
+
+  function backTop(title, sub, badge) {
+    return '<div class="detail-top">' +
+      '<button class="back-btn" data-action="back" aria-label="رجوع">' +
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>' +
+      '</button>' +
+      '<div style="flex:1 1 auto"><div class="detail-title">' + title + '</div>' +
+      (sub ? '<div class="detail-sub">' + sub + '</div>' : '') + '</div>' +
+      (badge || '') + '</div>';
+  }
+
+  /* ================= الغرف ================= */
+  Z.views.rooms = function () {
+    var s = Z.state;
+    var running = s.rooms.filter(function (r) { return r.startedAt; }).length;
+    var idle = s.rooms.length - running;
+
+    var html = head(
+      Z.num(s.rooms.length) + ' غرف',
+      Z.num(running) + ' شغالة · ' + Z.num(idle) + ' فاضية'
+    );
+
+    if (s.demo && Z.ui.notice) {
+      html += '<div class="notice"><div><b>دي نسخة تجريبية.</b> اللي جوه مثال، مش حسابات حقيقية.' +
+        '<div class="notice-actions">' +
+        '<button class="btn sm" data-action="reset-demo">امسح المثال وابدأ فاضي</button>' +
+        '<button class="btn sm ghost" data-action="dismiss-notice">سيب المثال</button>' +
+        '</div></div></div>';
+    }
+
+    html += '<div class="rooms-grid">';
+    s.rooms.forEach(function (r) {
+      if (r.startedAt) {
+        var t = Z.roomTotals(r);
+        html += '<div class="room-card running" data-action="open-room" data-room="' + r.id + '" role="button">' +
+          '<div class="room-name"><span>' + r.name + '</span><span class="badge">شغالة</span></div>' +
+          '<div class="room-timer" data-timer data-room="' + r.id + '" data-hm="1">' + Z.timerHM(t.ms) + '</div>' +
+          '<div class="room-meta"><span>بدأت ' + Z.timeOf(r.startedAt) + '</span>' +
+          '<span class="room-amount" data-amt data-room="' + r.id + '">' + Z.money(t.timeAmount) + '</span></div>' +
+          '</div>';
+      } else {
+        html += '<div class="room-card" data-action="open-room" data-room="' + r.id + '" role="button">' +
+          '<div class="room-name"><span>' + r.name + '</span><span class="badge idle">فاضية</span></div>' +
+          '<div class="room-timer dim">&#8212;</div>' +
+          '<button class="room-start" data-action="start-room" data-room="' + r.id + '">ابدأ</button>' +
+          '</div>';
+      }
+    });
+    html += '</div>';
+
+    return html;
+  };
+
+  /* ================= غرفة ================= */
+  Z.views.room = function (roomId) {
+    var r = Z.room(roomId);
+    if (!r) return '<div class="empty">الغرفة مش موجودة</div>';
+
+    if (!r.startedAt) {
+      return backTop(r.name, '٤٠ جنيه للساعة الكاملة', '<span class="badge idle">فاضية</span>') +
+        '<div class="card" style="text-align:center;padding:28px 18px">' +
+        '<div style="font-size:15px;color:var(--muted);margin-bottom:6px">الغرفة فاضية</div>' +
+        '<div style="font-size:22px;font-weight:700;margin-bottom:18px">العداد بيبدأ لما العميل يدخل</div>' +
+        '<button class="btn block" data-action="start-room" data-room="' + r.id + '">ابدأ العداد</button>' +
+        '</div>';
+    }
+
+    var t = Z.roomTotals(r);
+    var html = backTop(r.name, 'بدأت ' + Z.timeOf(r.startedAt) + ' · ٤٠ جنيه للساعة الكاملة', '<span class="badge">شغالة</span>');
+
+    html += '<div class="card">' +
+      '<div class="big-timer" data-timer data-room="' + r.id + '">' + Z.timer(t.ms) + '</div>' +
+      '<div class="line-item"><span class="li-name" data-hours data-room="' + r.id + '">الوقت &#8212; ' + Z.hoursLabel(t.hours) + '</span>' +
+      '<span class="li-val" data-amt data-room="' + r.id + '">' + Z.money(t.timeAmount) + '</span></div>' +
+      '</div>';
+
+    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(t.ordersCount) + ' أصناف</span>' +
+      '<button class="btn sm" data-action="open-menu-add" data-room="' + r.id + '">+ طلب</button></div>';
+
+    html += '<div class="card">';
+    if (!r.orders.length) {
+      html += '<div class="empty" style="padding:12px">مفيش طلبات على الغرفة</div>';
+    } else {
+      r.orders.forEach(function (o) {
+        html += '<div class="line-item"><span class="li-name">' + o.name + ' <small>× ' + Z.num(o.qty) + '</small></span>' +
+          '<span style="display:flex;align-items:center;gap:10px"><span class="li-val">' + Z.money(o.price * o.qty) + '</span>' +
+          '<button class="del" data-action="del-order" data-room="' + r.id + '" data-order="' + o.id + '" aria-label="امسح" ' +
+          'style="color:var(--muted);font-size:17px;padding:0 4px">&#215;</button></span></div>';
+      });
+    }
+    html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(t.total) + '</span></div>';
+    html += '</div>';
+
+    html += '<div class="row" style="margin-top:16px">' +
+      '<button class="btn ghost" data-action="open-menu-add" data-room="' + r.id + '">+ طلب</button>' +
+      '<button class="btn accent" data-action="close-room" data-room="' + r.id + '">اقفل الحساب</button>' +
+      '</div>';
+
+    return html;
+  };
+
+  /* ================= المنيو ================= */
+  Z.views.menu = function () {
+    var add = Z.ui.addMode;
+    var s = Z.state;
+    var html = '';
+
+    if (add) {
+      var room = Z.room(add.roomId);
+      var draftCount = 0, draftTotal = 0;
+      Object.keys(Z.ui.draft).forEach(function (k) {
+        var q = Z.ui.draft[k];
+        var it = Z.item(k);
+        if (it && q > 0) { draftCount += q; draftTotal += it.price * q; }
+      });
+      html += backTop('المنيو', 'أضف على ' + (room ? room.name : ''), '');
+    } else {
+      var count = s.menu.filter(function (m) { return m.available !== false; }).length;
+      html += head('المنيو', Z.num(count) + ' أصناف',
+        '<button class="btn sm ' + (Z.ui.menuEdit ? '' : 'ghost') + '" data-action="toggle-edit">' +
+        (Z.ui.menuEdit ? 'خلصت' : 'تعديل') + '</button>');
+    }
+
+    /* التصنيفات */
+    var cats = [{ id: 'all', label: 'الكل' }].concat(Z.CATS);
+    html += '<div class="chips">';
+    cats.forEach(function (c) {
+      html += '<button class="chip ' + (Z.ui.filter === c.id ? 'on' : '') + '" data-action="filter" data-cat="' + c.id + '">' + c.label + '</button>';
+    });
+    html += '</div>';
+
+    if (Z.ui.menuEdit && !add) {
+      html += '<button class="btn ghost block" style="margin-bottom:12px" data-action="new-item">+ صنف جديد</button>';
+    }
+
+    var items = s.menu.filter(function (m) {
+      return Z.ui.filter === 'all' || m.cat === Z.ui.filter;
+    });
+    if (add) items = items.filter(function (m) { return m.available !== false; });
+
+    html += '<div class="menu-list">';
+    if (!items.length) {
+      html += '<div class="empty">مفيش أصناف في القسم ده</div>';
+    }
+    items.forEach(function (m) {
+      if (Z.ui.menuEdit && !add) {
+        html += '<div class="menu-item ' + (m.available === false ? 'off' : '') + '">' +
+          '<span class="mi-name">' + m.name + '</span>' +
+          '<span class="mi-price">' + Z.money(m.price) + '</span>' +
+          '<button class="btn sm ghost" data-action="toggle-item" data-item="' + m.id + '">' + (m.available === false ? 'رجّعه' : 'خلص') + '</button>' +
+          '<button class="btn sm" data-action="edit-item" data-item="' + m.id + '">تعديل</button>' +
+          '</div>';
+      } else if (add) {
+        var q = Z.ui.draft[m.id] || 0;
+        html += '<div class="menu-item" data-action="bump" data-item="' + m.id + '">' +
+          '<span class="mi-name">' + m.name + '</span>' +
+          '<span class="mi-price">' + Z.money(m.price) + '</span>' +
+          (q > 0
+            ? '<span class="step"><span class="mi-add minus" data-action="unbump" data-item="' + m.id + '">&#8722;</span>' +
+              '<span class="mi-qty">' + Z.num(q) + '</span><span class="mi-add">+</span></span>'
+            : '<span class="mi-add">+</span>') +
+          '</div>';
+      } else {
+        html += '<button class="menu-item" data-action="add-one" data-item="' + m.id + '">' +
+          '<span class="mi-name">' + m.name + '</span>' +
+          '<span class="mi-price">' + Z.money(m.price) + '</span>' +
+          '<span class="mi-add">+</span>' +
+          '</button>';
+      }
+    });
+    html += '</div>';
+
+    if (add) {
+      html += '<div style="height:96px"></div>';
+      html += '<div class="add-bar"><div class="inner" style="flex-wrap:nowrap">' +
+        '<div><div>' + (draftCount ? Z.num(draftCount) + ' أصناف · ' + Z.money(draftTotal) : 'اختار الأصناف') + '</div>' +
+        '<div class="cnt">' + (room ? 'على ' + room.name : '') + '</div></div>' +
+        '<button class="go" data-action="commit-add"' + (draftCount ? '' : ' disabled') + '>أضف</button>' +
+        '</div></div>';
+    }
+
+    return html;
+  };
+
+  /* ================= الحساب ================= */
+  Z.views.bill = function (billId) {
+    var bill = null;
+    for (var i = 0; i < Z.state.bills.length; i++) {
+      if (Z.state.bills[i].id === billId) bill = Z.state.bills[i];
+    }
+    if (!bill) return '<div class="empty">الحساب مش موجود</div>';
+
+    var html = backTop('حساب ' + bill.roomName, 'اتقفل ' + Z.timeOf(bill.closedAt), '');
+
+    html += '<div class="card">' +
+      '<div class="line-item"><span class="li-name">الوقت &#8212; ' + Z.hoursLabel(bill.hours) + '</span>' +
+      '<span class="li-val">' + Z.money(bill.timeAmount) + '</span></div>';
+    bill.orders.forEach(function (o) {
+      html += '<div class="line-item"><span class="li-name">' + o.name + ' <small>× ' + Z.num(o.qty) + '</small></span>' +
+        '<span class="li-val">' + Z.money(o.price * o.qty) + '</span></div>';
+    });
+    html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(bill.total) + '</span></div>' +
+      '</div>';
+
+    if (bill.payment) {
+      html += '<div class="paid-stamp" style="margin-top:16px">تم الدفع ' + bill.payment + '</div>';
+      html += '<button class="btn block ghost" style="margin-top:12px" data-action="to-rooms">رجوع للغرف</button>';
+    } else {
+      html += '<div class="pay-note">اقبض الأول، وبعدها الغرفة تفضى</div>' +
+        '<button class="pay-btn" data-action="pay" data-bill="' + bill.id + '" data-method="نقدي">تم الدفع نقدي</button>' +
+        '<button class="pay-btn alt" data-action="pay" data-bill="' + bill.id + '" data-method="فودافون كاش">فودافون كاش</button>';
+    }
+    return html;
+  };
+
+  /* ================= التقارير ================= */
+  Z.views.reports = function () {
+    var rep = Z.todayReport();
+    var s = Z.state;
+
+    var html = head('تقرير النهارده', s.demo ? 'أرقام مثال' : '', 
+      '<button class="btn sm ghost" data-action="open-settings" aria-label="النسخة والبيانات">' +
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="12" cy="12" r="3.2"/>' +
+      '<path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.5-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.6a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4z"/></svg></button>');
+
+    html += '<div class="card">' +
+      '<div class="stat-row"><span class="k">إيراد الغرف</span><span class="v">' + Z.money(rep.roomRev) + '</span></div>' +
+      '<div class="stat-row"><span class="k">طلبات الكافيه</span><span class="v">' + Z.money(rep.cafeRev) + '</span></div>' +
+      '<div class="stat-row"><span class="k">المصروفات</span><span class="v">' + Z.money(rep.expensesTotal) + '</span></div>' +
+      '<div class="stat-row"><span class="k">ساعات اللعب</span><span class="v">' + Z.num(rep.hours) + ' ' + Z.hoursCount(rep.hours) + '</span></div>' +
+      '<div class="stat-row net"><span class="k">صافي اليوم</span><span class="v">' + Z.money(rep.net) + '</span></div>' +
+      '</div>';
+
+    /* المصروفات */
+    html += '<div class="section-title"><span>مصروفات النهارده</span>' +
+      '<button class="btn sm ghost" data-action="new-cat">+ بند</button></div>';
+
+    html += '<div class="chips">';
+    var chips = [{ id: 'all', label: 'الكل' }].concat(s.expenseCats.map(function (c) { return { id: c, label: c }; }));
+    chips.forEach(function (c) {
+      html += '<button class="chip ' + (Z.ui.expFilter === c.id ? 'on' : '') + '" data-action="exp-filter" data-cat="' + c.id + '">' + c.label + '</button>';
+    });
+    html += '</div>';
+
+    var exps = rep.expenses.filter(function (e) {
+      return Z.ui.expFilter === 'all' || e.cat === Z.ui.expFilter;
+    }).sort(function (a, b) { return b.at - a.at; });
+
+    html += '<div class="card">';
+    if (!exps.length) {
+      html += '<div class="empty" style="padding:14px">مفيش مصروفات مسجلة</div>';
+    } else {
+      exps.forEach(function (e) {
+        html += '<div class="exp-item"><div><div class="ex-name">' + e.title + '</div>' +
+          '<div class="ex-cat">' + e.cat + ' · ' + Z.timeOf(e.at) + '</div></div>' +
+          '<span class="ex-val">' + Z.money(e.amount) + '</span></div>';
+      });
+      var shownTotal = exps.reduce(function (a, e) { return a + (Number(e.amount) || 0); }, 0);
+      html += '<div class="exp-total"><span>' + (Z.ui.expFilter === 'all' ? 'مجموع النهارده' : 'مجموع ' + Z.ui.expFilter) + '</span>' +
+        '<span>' + Z.money(shownTotal) + '</span></div>';
+    }
+    html += '</div>';
+
+    html += '<button class="btn block" style="margin-top:14px" data-action="new-expense">أضف مصروف</button>';
+
+    /* حسابات النهارده */
+    if (rep.bills.length) {
+      html += '<div class="section-title"><span>حسابات النهارده &#8212; ' + Z.num(rep.bills.length) + '</span></div>';
+      html += '<div class="card">';
+      rep.bills.slice().sort(function (a, b) { return b.closedAt - a.closedAt; }).forEach(function (b) {
+        html += '<button class="exp-item" style="width:100%;text-align:right" data-action="open-bill" data-bill="' + b.id + '">' +
+          '<div><div class="ex-name">' + b.roomName + ' · ' + Z.hoursLabel(b.hours) + '</div>' +
+          '<div class="ex-cat">' + Z.timeOf(b.closedAt) + ' · ' + (b.payment || 'متدفعش') + '</div></div>' +
+          '<span class="ex-val">' + Z.money(b.total) + '</span></button>';
+      });
+      html += '</div>';
+    }
+
+    return html;
+  };
+})();
+/* زيطة — actions */
+(function () {
+  'use strict';
+  var Z = window.Z;
+
+  /* ---------------- sheets ---------------- */
+  function sheet(html) {
+    var layer = document.getElementById('sheet');
+    layer.innerHTML = '<div class="sheet">' + html + '</div>';
+    layer.hidden = false;
+  }
+  function closeSheet() {
+    var layer = document.getElementById('sheet');
+    layer.hidden = true;
+    layer.innerHTML = '';
+  }
+  Z.closeSheet = closeSheet;
+
+  var X = '<button class="sheet-close" data-action="close-sheet" aria-label="اقفل">&#215;</button>';
+
+  /* ---------------- helpers ---------------- */
+  function startRoom(id) {
+    var r = Z.room(id);
+    if (!r || r.startedAt) return;
+    r.startedAt = Date.now();
+    r.orders = [];
+    Z.save();
+    Z.render();
+    Z.toast('العداد بدأ في ' + r.name);
+  }
+
+  function closeRoom(id) {
+    var r = Z.room(id);
+    if (!r || !r.startedAt) return;
+    var t = Z.roomTotals(r);
+    var bill = {
+      id: Z.uid(),
+      roomId: r.id,
+      roomName: r.name,
+      startedAt: r.startedAt,
+      closedAt: Date.now(),
+      minutes: Math.floor(t.ms / 60000),
+      hours: t.hours,
+      timeAmount: t.timeAmount,
+      orders: r.orders.map(function (o) { return { name: o.name, price: o.price, qty: o.qty }; }),
+      ordersAmount: t.ordersAmount,
+      total: t.total,
+      payment: null
+    };
+    Z.state.bills.push(bill);
+    r.startedAt = null;
+    r.orders = [];
+    Z.save();
+    Z.nav({ name: 'bill', billId: bill.id });
+  }
+
+  function addToRoom(roomId, itemId, qty) {
+    var r = Z.room(roomId);
+    var it = Z.item(itemId);
+    if (!r || !it || !r.startedAt) return false;
+    r.orders.push({ id: Z.uid(), itemId: it.id, name: it.name, price: it.price, qty: qty || 1, at: Date.now() });
+    Z.save();
+    return true;
+  }
+
+  function roomPicker(itemId) {
+    var it = Z.item(itemId);
+    if (!it) return;
+    var running = Z.state.rooms.filter(function (r) { return r.startedAt; });
+    var html = X + '<h2>' + it.name + '</h2><p class="hint">' + Z.money(it.price) + ' — أضف على أنهي غرفة؟</p>';
+    if (!running.length) {
+      html += '<div class="empty">مفيش غرفة مفتوحة. افتح غرفة الأول وبعدين ضيف الطلب.</div>';
+    } else {
+      running.forEach(function (r) {
+        var t = Z.roomTotals(r);
+        html += '<button class="menu-item" style="margin-bottom:10px" data-action="add-to-room" data-room="' + r.id + '" data-item="' + itemId + '">' +
+          '<span class="mi-name">' + r.name + '</span>' +
+          '<span class="mi-price">' + Z.money(t.total) + '</span>' +
+          '<span class="mi-add">+</span></button>';
+      });
+    }
+    sheet(html);
+  }
+
+  function expenseSheet() {
+    var s = Z.state;
+    Z.ui.sheetCat = Z.ui.sheetCat && s.expenseCats.indexOf(Z.ui.sheetCat) >= 0 ? Z.ui.sheetCat : s.expenseCats[0];
+    var html = X + '<h2>مصروف جديد</h2><p class="hint">اسم المصروف والمبلغ، وتحت أي بند.</p>' +
+      '<div class="field"><label>اسم المصروف</label><input id="exp-title" type="text" placeholder="مثال: شاي وبن" autocomplete="off"></div>' +
+      '<div class="field"><label>المبلغ (جنيه)</label><input id="exp-amount" type="number" inputmode="decimal" min="0" step="0.5" placeholder="0"></div>' +
+      '<div class="field"><label>البند</label><div class="cat-pick" id="exp-cats">';
+    s.expenseCats.forEach(function (c) {
+      html += '<button class="chip ' + (Z.ui.sheetCat === c ? 'on' : '') + '" data-action="pick-exp-cat" data-cat="' + c + '">' + c + '</button>';
+    });
+    html += '</div></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="save-expense">حفظ</button></div>';
+    sheet(html);
+  }
+
+  function catSheet() {
+    sheet(X + '<h2>بند مصروفات جديد</h2><p class="hint">أي بند تاني غير خامات واستهلاك — اكتبه هنا.</p>' +
+      '<div class="field"><label>اسم البند</label><input id="cat-name" type="text" placeholder="مثال: صيانة" autocomplete="off"></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="save-cat">أضف البند</button></div>');
+  }
+
+  function itemSheet(itemId) {
+    var it = itemId ? Z.item(itemId) : null;
+    Z.ui.sheetItemCat = it ? it.cat : 'hot';
+    var html = X + '<h2>' + (it ? 'تعديل صنف' : 'صنف جديد') + '</h2>' +
+      '<div class="field"><label>اسم الصنف</label><input id="item-name" type="text" value="' + (it ? it.name : '') + '" autocomplete="off"></div>' +
+      '<div class="field"><label>السعر (جنيه)</label><input id="item-price" type="number" inputmode="decimal" min="0" step="1" value="' + (it ? it.price : '') + '"></div>' +
+      '<div class="field"><label>القسم</label><div class="cat-pick">';
+    Z.CATS.forEach(function (c) {
+      html += '<button class="chip ' + (Z.ui.sheetItemCat === c.id ? 'on' : '') + '" data-action="pick-item-cat" data-cat="' + c.id + '">' + c.label + '</button>';
+    });
+    html += '</div></div><div class="sheet-actions">' +
+      '<button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="save-item" data-item="' + (itemId || '') + '">حفظ</button></div>';
+    sheet(html);
+  }
+
+  function settingsSheet() {
+    sheet(X + '<h2>النسخة والبيانات</h2>' +
+      '<p class="hint">البيانات محفوظة على الموبايل ده بس. مفيش نت ومفيش حساب في النسخة دي.</p>' +
+      '<button class="btn block ghost" style="margin-bottom:10px" data-action="export-data">نزّل نسخة احتياطية</button>' +
+      '<button class="btn block ghost" style="margin-bottom:10px" data-action="pick-import">استرجع من ملف</button>' +
+      '<button class="btn block accent" data-action="reset-all">صفّر البيانات وابدأ من جديد</button>' +
+      '<input id="import-file" type="file" accept="application/json,.json" style="display:none">');
+  }
+
+  /* ---------------- data actions ---------------- */
+  function exportData() {
+    var blob = new Blob([JSON.stringify(Z.state, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    var d = new Date();
+    a.download = 'zita-backup-' + d.getFullYear() + '-' + Z.pad(d.getMonth() + 1) + '-' + Z.pad(d.getDate()) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    Z.toast('النسخة نزلت على الموبايل');
+  }
+
+  function importData(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data;
+      try { data = JSON.parse(String(reader.result)); } catch (e) { Z.toast('الملف مش مقروء'); return; }
+      if (!data || !Array.isArray(data.rooms)) { Z.toast('الملف مش نسخة من زيطة'); return; }
+      Z.state = Z.normalize(data);
+      Z.save();
+      closeSheet();
+      Z.setTab('rooms');
+      Z.toast('البيانات رجعت');
+    };
+    reader.readAsText(file);
+  }
+
+  function resetAll() {
+    Z.state = Z.emptyState();
+    Z.save();
+    Z.ui.notice = true;
+    closeSheet();
+    Z.setTab('rooms');
+    Z.toast('اتصفّر — ابدأ من أول وجديد');
+  }
+
+  /* ---------------- click delegation ---------------- */
+  document.addEventListener('click', function (e) {
+    var layer = document.getElementById('sheet');
+    if (!layer.hidden && e.target === layer) { closeSheet(); return; }
+
+    var t = e.target.closest ? e.target.closest('[data-action]') : null;
+    if (!t) return;
+    var a = t.getAttribute('data-action');
+    var d = t.dataset || {};
+
+    switch (a) {
+      case 'tab':
+        closeSheet();
+        Z.setTab(d.tab);
+        break;
+      case 'back':
+        Z.back();
+        break;
+      case 'to-rooms':
+        Z.setTab('rooms');
+        break;
+      case 'open-room':
+        Z.nav({ name: 'room', roomId: Number(d.room) });
+        break;
+      case 'start-room':
+        e.stopPropagation();
+        startRoom(Number(d.room));
+        break;
+      case 'close-room':
+        closeRoom(Number(d.room));
+        break;
+      case 'del-order': {
+        var r = Z.room(Number(d.room));
+        if (r) {
+          r.orders = r.orders.filter(function (o) { return o.id !== d.order; });
+          Z.save();
+          Z.render();
+        }
+        break;
+      }
+      case 'open-menu-add':
+        Z.ui.addMode = { roomId: Number(d.room) };
+        Z.ui.draft = {};
+        Z.ui.filter = 'all';
+        Z.ui.menuEdit = false;
+        Z.nav({ name: 'menu' });
+        break;
+      case 'filter':
+        Z.ui.filter = d.cat;
+        Z.render();
+        break;
+      case 'bump': {
+        var id = d.item;
+        var q = (Z.ui.draft[id] || 0) + 1;
+        Z.ui.draft[id] = q;
+        Z.render();
+        break;
+      }
+      case 'unbump': {
+        e.stopPropagation();
+        var uid2 = d.item;
+        var q2 = (Z.ui.draft[uid2] || 0) - 1;
+        if (q2 <= 0) delete Z.ui.draft[uid2]; else Z.ui.draft[uid2] = q2;
+        Z.render();
+        break;
+      }
+      case 'commit-add': {
+        var roomId = Z.ui.addMode ? Z.ui.addMode.roomId : null;
+        var n = 0;
+        Object.keys(Z.ui.draft).forEach(function (k) {
+          var qty = Z.ui.draft[k];
+          if (qty > 0 && addToRoom(roomId, k, qty)) n += qty;
+        });
+        Z.ui.draft = {};
+        Z.ui.addMode = null;
+        if (n) Z.toast('اتضاف ' + Z.num(n) + ' على الغرفة');
+        if (Z.ui.stack.length > 1) { try { history.back(); } catch (err) { Z.render(); } }
+        else Z.setTab('menu');
+        break;
+      }
+      case 'add-one':
+        roomPicker(d.item);
+        break;
+      case 'add-to-room': {
+        var ok = addToRoom(Number(d.room), d.item, 1);
+        closeSheet();
+        if (ok) {
+          Z.toast('اتضاف على ' + (Z.room(Number(d.room)) || {}).name);
+          if (Z.ui.view.name === 'room') Z.render();
+        }
+        break;
+      }
+      case 'pay': {
+        for (var i = 0; i < Z.state.bills.length; i++) {
+          if (Z.state.bills[i].id === d.bill) Z.state.bills[i].payment = d.method;
+        }
+        Z.save();
+        Z.render();
+        Z.toast('تم الدفع ' + d.method + ' — الغرفة فضيت');
+        break;
+      }
+      case 'open-bill':
+        Z.nav({ name: 'bill', billId: d.bill });
+        break;
+
+      /* menu editing */
+      case 'toggle-edit':
+        Z.ui.menuEdit = !Z.ui.menuEdit;
+        Z.render();
+        break;
+      case 'toggle-item': {
+        var it = Z.item(d.item);
+        if (it) {
+          it.available = it.available === false;
+          Z.save();
+          Z.render();
+          Z.toast(it.available === false ? 'اتقفل — هيرجع لما ترجعه' : 'رجع للمنيو');
+        }
+        break;
+      }
+      case 'edit-item':
+        itemSheet(d.item);
+        break;
+      case 'new-item':
+        itemSheet(null);
+        break;
+      case 'pick-item-cat':
+        Z.ui.sheetItemCat = d.cat;
+        Array.prototype.forEach.call(t.parentNode.children, function (c) { c.classList.remove('on'); });
+        t.classList.add('on');
+        break;
+      case 'save-item': {
+        var name = (document.getElementById('item-name') || {}).value || '';
+        var price = Number((document.getElementById('item-price') || {}).value || 0);
+        name = name.trim();
+        if (!name) { Z.toast('اكتب اسم الصنف'); return; }
+        if (!(price > 0)) { Z.toast('اكتب سعر صح'); return; }
+        if (d.item) {
+          var ex = Z.item(d.item);
+          if (ex) { ex.name = name; ex.price = price; ex.cat = Z.ui.sheetItemCat; ex.available = true; }
+        } else {
+          Z.state.menu.push({ id: 'c' + Z.uid(), name: name, price: price, cat: Z.ui.sheetItemCat, available: true });
+        }
+        Z.save();
+        closeSheet();
+        Z.render();
+        Z.toast('اتحفظ');
+        break;
+      }
+
+      /* expenses */
+      case 'exp-filter':
+        Z.ui.expFilter = d.cat;
+        Z.render();
+        break;
+      case 'new-expense':
+        expenseSheet();
+        break;
+      case 'pick-exp-cat':
+        Z.ui.sheetCat = d.cat;
+        Array.prototype.forEach.call(t.parentNode.children, function (c) { c.classList.remove('on'); });
+        t.classList.add('on');
+        break;
+      case 'save-expense': {
+        var title = ((document.getElementById('exp-title') || {}).value || '').trim();
+        var amount = Number((document.getElementById('exp-amount') || {}).value || 0);
+        if (!title) { Z.toast('اكتب اسم المصروف'); return; }
+        if (!(amount > 0)) { Z.toast('اكتب مبلغ صح'); return; }
+        Z.state.expenses.push({ id: Z.uid(), title: title, amount: amount, cat: Z.ui.sheetCat, at: Date.now() });
+        Z.save();
+        closeSheet();
+        Z.render();
+        Z.toast('اتسجل المصروف');
+        break;
+      }
+      case 'new-cat':
+        catSheet();
+        break;
+      case 'save-cat': {
+        var cname = ((document.getElementById('cat-name') || {}).value || '').trim();
+        if (!cname) { Z.toast('اكتب اسم البند'); return; }
+        if (Z.state.expenseCats.indexOf(cname) < 0) Z.state.expenseCats.push(cname);
+        Z.ui.sheetCat = cname;
+        Z.ui.expFilter = cname;
+        Z.save();
+        closeSheet();
+        Z.render();
+        Z.toast('اتضاف البند');
+        break;
+      }
+
+      /* settings */
+      case 'open-settings':
+        settingsSheet();
+        break;
+      case 'export-data':
+        exportData();
+        break;
+      case 'pick-import': {
+        var inp = document.getElementById('import-file');
+        if (inp) {
+          inp.onchange = function () {
+            if (inp.files && inp.files[0]) importData(inp.files[0]);
+          };
+          inp.click();
+        }
+        break;
+      }
+      case 'reset-all':
+        resetAll();
+        break;
+      case 'reset-demo':
+        resetAll();
+        break;
+      case 'dismiss-notice':
+        Z.ui.notice = false;
+        Z.render();
+        break;
+      case 'close-sheet':
+        closeSheet();
+        break;
+    }
+  });
+
+  Z.render();
+})();
