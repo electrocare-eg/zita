@@ -102,8 +102,9 @@
       schema: SCHEMA,
       createdAt: Date.now(),
       rooms: [1, 2, 3, 4].map(function (i) {
-        return { id: i, name: 'غرفة ' + Z.num(i), startedAt: null, orders: [] };
+        return { id: i, label: 'غرفة ' + Z.num(i), name: null, startedAt: null, orders: [] };
       }),
+      tables: [],
       menu: DEFAULT_MENU.map(function (m) { return { id: m.id, name: m.name, price: m.price, cat: m.cat, available: true }; }),
       expenses: [],
       expenseCats: ['خامات', 'استهلاك'],
@@ -126,6 +127,7 @@
     s.demo = true;
 
     /* غرفة ١ شغالة من ساعة و٢٤ دقيقة + ٣ أصناف (زي شاشة الخطة) */
+    s.rooms[0].name = 'محمد';
     s.rooms[0].startedAt = now - 84 * 60000;
     s.rooms[0].orders = [
       { id: Z.uid(), itemId: 'm1', name: 'شاي', price: 15, qty: 1, at: now - 80 * 60000 },
@@ -157,6 +159,14 @@
       payment: 'نقدي'
     });
 
+    s.tables = [
+      { id: 't1', label: 'ترابيزة ' + Z.num(1), name: 'الركن', orders: [
+        { id: Z.uid(), itemId: 'm12', name: 'بيبسي', price: 30, qty: 2, at: now - 25 * 60000 },
+        { id: Z.uid(), itemId: 'm1', name: 'شاي', price: 15, qty: 1, at: now - 20 * 60000 }
+      ] },
+      { id: 't2', label: 'ترابيزة ' + Z.num(2), name: null, orders: [] }
+    ];
+
     s.expenses = [
       { id: Z.uid(), title: 'شاي وبن', amount: 80, cat: 'خامات', at: now - 6 * 3600000 },
       { id: Z.uid(), title: 'عصير', amount: 40, cat: 'خامات', at: now - 5 * 3600000 },
@@ -170,12 +180,25 @@
     if (!data || typeof data !== 'object') return s;
     if (Array.isArray(data.rooms) && data.rooms.length) {
       s.rooms = data.rooms.slice(0, 8).map(function (r, i) {
+        var rid = r.id || i + 1;
+        var label = 'غرفة ' + Z.num(rid);
+        var nm = r.name || null;
+        if (nm === label) nm = null;
         return {
-          id: r.id || i + 1,
-          name: r.name || 'غرفة ' + Z.num(i + 1),
+          id: rid,
+          label: label,
+          name: nm,
           startedAt: r.startedAt || null,
           orders: Array.isArray(r.orders) ? r.orders : []
         };
+      });
+    }
+    if (Array.isArray(data.tables)) {
+      s.tables = data.tables.slice(0, 60).map(function (t, i) {
+        var label = t.label || ('ترابيزة ' + Z.num(i + 1));
+        var nm = t.name || null;
+        if (nm === label) nm = null;
+        return { id: t.id || ('tb' + (i + 1)), label: label, name: nm, orders: Array.isArray(t.orders) ? t.orders : [] };
       });
     }
     if (Array.isArray(data.menu) && data.menu.length) s.menu = data.menu;
@@ -293,6 +316,7 @@
     Z.ui.stack = [{ name: tab }];
     Z.ui.view = { name: tab };
     Z.ui.menuEdit = false;
+    Z.ui.tableEdit = false;
     Z.ui.addMode = null;
     Z.ui.draft = {};
     Z.render();
@@ -328,6 +352,8 @@
     else if (v.name === 'menu') html = Z.views.menu();
     else if (v.name === 'bill') html = Z.views.bill(v.billId);
     else if (v.name === 'reports') html = Z.views.reports();
+    else if (v.name === 'tables') html = Z.views.tables();
+    else if (v.name === 'table') html = Z.views.table(v.tableId);
     else html = Z.views.rooms();
 
     var view = document.getElementById('view');
@@ -373,9 +399,18 @@
     }
   };
 
+  Z.display = function (r) { return (r && (r.name || r.label)) || ''; };
+
   Z.room = function (id) {
     for (var i = 0; i < Z.state.rooms.length; i++) {
       if (Z.state.rooms[i].id === Number(id)) return Z.state.rooms[i];
+    }
+    return null;
+  };
+
+  Z.table = function (id) {
+    for (var i = 0; i < Z.state.tables.length; i++) {
+      if (Z.state.tables[i].id === id) return Z.state.tables[i];
     }
     return null;
   };
@@ -445,14 +480,15 @@
       if (r.startedAt) {
         var t = Z.roomTotals(r);
         html += '<div class="room-card running" data-action="open-room" data-room="' + r.id + '" role="button">' +
-          '<div class="room-name"><span>' + r.name + '</span><span class="badge">شغالة</span></div>' +
+          '<div class="room-name"><span>' + Z.display(r) + '</span><span class="badge">شغالة</span></div>' +
+          (r.name ? '<div class="room-sub">' + r.label + '</div>' : '') +
           '<div class="room-timer" data-timer data-room="' + r.id + '" data-hm="1">' + Z.timerHM(t.ms) + '</div>' +
           '<div class="room-meta"><span>بدأت ' + Z.timeOf(r.startedAt) + '</span>' +
           '<span class="room-amount" data-amt data-room="' + r.id + '">' + Z.money(t.timeAmount) + '</span></div>' +
           '</div>';
       } else {
         html += '<div class="room-card" data-action="open-room" data-room="' + r.id + '" role="button">' +
-          '<div class="room-name"><span>' + r.name + '</span><span class="badge idle">فاضية</span></div>' +
+          '<div class="room-name"><span>' + r.label + '</span><span class="badge idle">فاضية</span></div>' +
           '<div class="room-timer dim">&#8212;</div>' +
           '<button class="room-start" data-action="start-room" data-room="' + r.id + '">ابدأ</button>' +
           '</div>';
@@ -469,7 +505,7 @@
     if (!r) return '<div class="empty">الغرفة مش موجودة</div>';
 
     if (!r.startedAt) {
-      return backTop(r.name, '٤٠ جنيه للساعة الكاملة', '<span class="badge idle">فاضية</span>') +
+      return backTop(r.label, '٤٠ جنيه للساعة الكاملة', '<span class="badge idle">فاضية</span>') +
         '<div class="card" style="text-align:center;padding:28px 18px">' +
         '<div style="font-size:15px;color:var(--muted);margin-bottom:6px">الغرفة فاضية</div>' +
         '<div style="font-size:22px;font-weight:700;margin-bottom:18px">العداد بيبدأ لما العميل يدخل</div>' +
@@ -478,7 +514,7 @@
     }
 
     var t = Z.roomTotals(r);
-    var html = backTop(r.name, 'بدأت ' + Z.timeOf(r.startedAt) + ' · ٤٠ جنيه للساعة الكاملة', '<span class="badge">شغالة</span>');
+    var html = backTop(Z.display(r), r.label + ' · بدأت ' + Z.timeOf(r.startedAt) + ' · ٤٠ جنيه للساعة الكاملة', '<span class="badge">شغالة</span>');
 
     html += '<div class="card">' +
       '<div class="big-timer" data-timer data-room="' + r.id + '">' + Z.timer(t.ms) + '</div>' +
@@ -517,14 +553,14 @@
     var html = '';
 
     if (add) {
-      var room = Z.room(add.roomId);
+      var room = add.kind === 'table' ? Z.table(add.id) : Z.room(add.id);
       var draftCount = 0, draftTotal = 0;
       Object.keys(Z.ui.draft).forEach(function (k) {
         var q = Z.ui.draft[k];
         var it = Z.item(k);
         if (it && q > 0) { draftCount += q; draftTotal += it.price * q; }
       });
-      html += backTop('المنيو', 'أضف على ' + (room ? room.name : ''), '');
+      html += backTop('المنيو', 'أضف على ' + (room ? Z.display(room) : ''), '');
     } else {
       var count = s.menu.filter(function (m) { return m.available !== false; }).length;
       html += head('المنيو', Z.num(count) + ' أصناف',
@@ -585,7 +621,7 @@
       html += '<div style="height:96px"></div>';
       html += '<div class="add-bar"><div class="inner" style="flex-wrap:nowrap">' +
         '<div><div>' + (draftCount ? Z.num(draftCount) + ' أصناف · ' + Z.money(draftTotal) : 'اختار الأصناف') + '</div>' +
-        '<div class="cnt">' + (room ? 'على ' + room.name : '') + '</div></div>' +
+        '<div class="cnt">' + (room ? 'على ' + Z.display(room) : '') + '</div></div>' +
         '<button class="go" data-action="commit-add"' + (draftCount ? '' : ' disabled') + '>أضف</button>' +
         '</div></div>';
     }
@@ -601,11 +637,14 @@
     }
     if (!bill) return '<div class="empty">الحساب مش موجود</div>';
 
-    var html = backTop('حساب ' + bill.roomName, 'اتقفل ' + Z.timeOf(bill.closedAt), '');
+    var html = backTop('حساب ' + (bill.name || bill.roomName),
+      (bill.name ? bill.roomName + ' · ' : '') + 'اتقفل ' + Z.timeOf(bill.closedAt), '');
 
-    html += '<div class="card">' +
-      '<div class="line-item"><span class="li-name">الوقت &#8212; ' + Z.hoursLabel(bill.hours) + '</span>' +
-      '<span class="li-val">' + Z.money(bill.timeAmount) + '</span></div>';
+    html += '<div class="card">';
+    if (bill.hours > 0) {
+      html += '<div class="line-item"><span class="li-name">الوقت &#8212; ' + Z.hoursLabel(bill.hours) + '</span>' +
+        '<span class="li-val">' + Z.money(bill.timeAmount) + '</span></div>';
+    }
     bill.orders.forEach(function (o) {
       html += '<div class="line-item"><span class="li-name">' + o.name + ' <small>× ' + Z.num(o.qty) + '</small></span>' +
         '<span class="li-val">' + Z.money(o.price * o.qty) + '</span></div>';
@@ -613,11 +652,12 @@
     html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(bill.total) + '</span></div>' +
       '</div>';
 
+    var isTbl = bill.kind === 'table';
     if (bill.payment) {
       html += '<div class="paid-stamp" style="margin-top:16px">تم الدفع ' + bill.payment + '</div>';
-      html += '<button class="btn block ghost" style="margin-top:12px" data-action="to-rooms">رجوع للغرف</button>';
+      html += '<button class="btn block ghost" style="margin-top:12px" data-action="' + (isTbl ? 'to-tables' : 'to-rooms') + '">' + (isTbl ? 'رجوع للصالة' : 'رجوع للغرف') + '</button>';
     } else {
-      html += '<div class="pay-note">اقبض الأول، وبعدها الغرفة تفضى</div>' +
+      html += '<div class="pay-note">اقبض الأول، وبعدها ' + (isTbl ? 'الترابيزة تفضى' : 'الغرفة تفضى') + '</div>' +
         '<button class="pay-btn" data-action="pay" data-bill="' + bill.id + '" data-method="نقدي">تم الدفع نقدي</button>' +
         '<button class="pay-btn alt" data-action="pay" data-bill="' + bill.id + '" data-method="فودافون كاش">فودافون كاش</button>';
     }
@@ -681,8 +721,8 @@
       html += '<div class="card">';
       rep.bills.slice().sort(function (a, b) { return b.closedAt - a.closedAt; }).forEach(function (b) {
         html += '<button class="exp-item" style="width:100%;text-align:right" data-action="open-bill" data-bill="' + b.id + '">' +
-          '<div><div class="ex-name">' + b.roomName + ' · ' + Z.hoursLabel(b.hours) + '</div>' +
-          '<div class="ex-cat">' + Z.timeOf(b.closedAt) + ' · ' + (b.payment || 'متدفعش') + '</div></div>' +
+          '<div><div class="ex-name">' + (b.name || b.roomName) + (b.hours ? ' · ' + Z.hoursLabel(b.hours) : '') + '</div>' +
+          '<div class="ex-cat">' + (b.name ? b.roomName + ' · ' : '') + Z.timeOf(b.closedAt) + ' · ' + (b.payment || 'متدفعش') + '</div></div>' +
           '<span class="ex-val">' + Z.money(b.total) + '</span></button>';
       });
       html += '</div>';
@@ -719,7 +759,21 @@
     r.orders = [];
     Z.save();
     Z.render();
-    Z.toast('العداد بدأ في ' + r.name);
+    Z.toast('العداد بدأ في ' + Z.display(r));
+  }
+
+  function startSheet(roomId) {
+    var r = Z.room(roomId);
+    if (!r || r.startedAt) return;
+    sheet(X + '<h2>اسم الغرفة</h2>' +
+      '<p class="hint">اكتب اسم العميل أو أي حاجة تعرفها بيها. لو سيبته زي ما هو، هيفضل ' + r.label + '.</p>' +
+      '<div class="field"><label>الاسم</label><input id="room-name" type="text" value="' + r.label + '" autocomplete="off"></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="confirm-start" data-room="' + r.id + '">ابدأ العداد</button></div>');
+    setTimeout(function () {
+      var el = document.getElementById('room-name');
+      if (el) { el.focus(); try { el.select(); } catch (e) {} }
+    }, 120);
   }
 
   function closeRoom(id) {
@@ -729,7 +783,9 @@
     var bill = {
       id: Z.uid(),
       roomId: r.id,
-      roomName: r.name,
+      roomName: r.label,
+      kind: 'room',
+      name: r.name || null,
       startedAt: r.startedAt,
       closedAt: Date.now(),
       minutes: Math.floor(t.ms / 60000),
@@ -743,6 +799,7 @@
     Z.state.bills.push(bill);
     r.startedAt = null;
     r.orders = [];
+    r.name = null;
     Z.save();
     Z.nav({ name: 'bill', billId: bill.id });
   }
@@ -756,19 +813,39 @@
     return true;
   }
 
+  function addToTarget(am, itemId, qty) {
+    if (!am) return false;
+    if (am.kind === 'table') {
+      var t = Z.table(am.id);
+      var it = Z.item(itemId);
+      if (!t || !it) return false;
+      t.orders.push({ id: Z.uid(), itemId: it.id, name: it.name, price: it.price, qty: qty || 1, at: Date.now() });
+      Z.save();
+      return true;
+    }
+    return addToRoom(am.id, itemId, qty);
+  }
+
   function roomPicker(itemId) {
     var it = Z.item(itemId);
     if (!it) return;
     var running = Z.state.rooms.filter(function (r) { return r.startedAt; });
     var html = X + '<h2>' + it.name + '</h2><p class="hint">' + Z.money(it.price) + ' — أضف على أنهي غرفة؟</p>';
-    if (!running.length) {
-      html += '<div class="empty">مفيش غرفة مفتوحة. افتح غرفة الأول وبعدين ضيف الطلب.</div>';
+    if (!running.length && !Z.state.tables.length) {
+      html += '<div class="empty">مفيش غرفة مفتوحة ولا ترابيزة. افتح غرفة أو ضيف ترابيزة الأول.</div>';
     } else {
       running.forEach(function (r) {
         var t = Z.roomTotals(r);
         html += '<button class="menu-item" style="margin-bottom:10px" data-action="add-to-room" data-room="' + r.id + '" data-item="' + itemId + '">' +
-          '<span class="mi-name">' + r.name + '</span>' +
+          '<span class="mi-name">' + Z.display(r) + '</span>' +
           '<span class="mi-price">' + Z.money(t.total) + '</span>' +
+          '<span class="mi-add">+</span></button>';
+      });
+      Z.state.tables.forEach(function (tb) {
+        var tot = tb.orders.reduce(function (a, o) { return a + o.price * o.qty; }, 0);
+        html += '<button class="menu-item" style="margin-bottom:10px" data-action="add-to-table" data-table="' + tb.id + '" data-item="' + itemId + '">' +
+          '<span class="mi-name">' + (tb.name || tb.label) + '</span>' +
+          '<span class="mi-price">' + (tot ? Z.money(tot) : tb.label) + '</span>' +
           '<span class="mi-add">+</span></button>';
       });
     }
@@ -881,13 +958,24 @@
       case 'to-rooms':
         Z.setTab('rooms');
         break;
+      case 'to-tables':
+        Z.setTab('tables');
+        break;
       case 'open-room':
         Z.nav({ name: 'room', roomId: Number(d.room) });
         break;
       case 'start-room':
         e.stopPropagation();
+        startSheet(Number(d.room));
+        break;
+      case 'confirm-start': {
+        var cr = Z.room(Number(d.room));
+        var typed = ((document.getElementById('room-name') || {}).value || '').trim();
+        if (cr) cr.name = (typed && typed !== cr.label) ? typed : null;
+        closeSheet();
         startRoom(Number(d.room));
         break;
+      }
       case 'close-room':
         closeRoom(Number(d.room));
         break;
@@ -901,7 +989,7 @@
         break;
       }
       case 'open-menu-add':
-        Z.ui.addMode = { roomId: Number(d.room) };
+        Z.ui.addMode = { kind: 'room', id: Number(d.room) };
         Z.ui.draft = {};
         Z.ui.filter = 'all';
         Z.ui.menuEdit = false;
@@ -927,11 +1015,11 @@
         break;
       }
       case 'commit-add': {
-        var roomId = Z.ui.addMode ? Z.ui.addMode.roomId : null;
+        var am = Z.ui.addMode;
         var n = 0;
         Object.keys(Z.ui.draft).forEach(function (k) {
           var qty = Z.ui.draft[k];
-          if (qty > 0 && addToRoom(roomId, k, qty)) n += qty;
+          if (qty > 0 && addToTarget(am, k, qty)) n += qty;
         });
         Z.ui.draft = {};
         Z.ui.addMode = null;
@@ -947,18 +1035,22 @@
         var ok = addToRoom(Number(d.room), d.item, 1);
         closeSheet();
         if (ok) {
-          Z.toast('اتضاف على ' + (Z.room(Number(d.room)) || {}).name);
+          Z.toast('اتضاف على ' + Z.display(Z.room(Number(d.room))));
           if (Z.ui.view.name === 'room') Z.render();
         }
         break;
       }
       case 'pay': {
+        var paidTbl = false;
         for (var i = 0; i < Z.state.bills.length; i++) {
-          if (Z.state.bills[i].id === d.bill) Z.state.bills[i].payment = d.method;
+          if (Z.state.bills[i].id === d.bill) {
+            Z.state.bills[i].payment = d.method;
+            paidTbl = Z.state.bills[i].kind === 'table';
+          }
         }
         Z.save();
         Z.render();
-        Z.toast('تم الدفع ' + d.method + ' — الغرفة فضيت');
+        Z.toast('تم الدفع ' + d.method + ' — ' + (paidTbl ? 'الترابيزة فضيت' : 'الغرفة فضيت'));
         break;
       }
       case 'open-bill':
@@ -1085,4 +1177,212 @@
   });
 
   Z.render();
+})();
+
+/* ================= الصالة ================= */
+(function () {
+  'use strict';
+  var Z = window.Z;
+  var X = '<button class="sheet-close" data-action="close-sheet" aria-label="اقفل">&#215;</button>';
+
+  if (Z.ui.tableEdit === undefined) Z.ui.tableEdit = false;
+
+  function head(title, sub, right) {
+    return '<div class="screen-head"><div><h1>' + title + '</h1>' +
+      (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div>' + (right || '') + '</div>';
+  }
+  function backTop(title, sub, badge) {
+    return '<div class="detail-top">' +
+      '<button class="back-btn" data-action="back" aria-label="رجوع">' +
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>' +
+      '</button>' +
+      '<div style="flex:1 1 auto"><div class="detail-title">' + title + '</div>' +
+      (sub ? '<div class="detail-sub">' + sub + '</div>' : '') + '</div>' +
+      (badge || '') + '</div>';
+  }
+  function tot(t) { return (t.orders || []).reduce(function (a, o) { return a + o.price * o.qty; }, 0); }
+  function cnt(t) { return (t.orders || []).reduce(function (a, o) { return a + o.qty; }, 0); }
+
+  Z.views.tables = function () {
+    var s = Z.state;
+    var busy = s.tables.filter(function (t) { return t.orders.length; }).length;
+    var html = head('الصالة', Z.num(s.tables.length) + ' ترابيزة · ' + Z.num(busy) + ' مشغولة',
+      '<button class="btn sm ' + (Z.ui.tableEdit ? '' : 'ghost') + '" data-action="toggle-table-edit">' +
+      (Z.ui.tableEdit ? 'خلصت' : 'تعديل') + '</button>');
+
+    if (!s.tables.length) {
+      html += '<div class="card"><div class="empty" style="padding:18px">مفيش ترابيزات لسه. ضيف أول ترابيزة تحت.</div></div>';
+    }
+
+    html += '<div class="rooms-grid">';
+    s.tables.forEach(function (t) {
+      var open = t.orders.length > 0;
+      html += '<div class="room-card ' + (open ? 'running' : '') + '" data-action="open-table" data-table="' + t.id + '" role="button">' +
+        '<div class="room-name"><span>' + (t.name || t.label) + '</span>' +
+        '<span class="badge ' + (open ? '' : 'idle') + '">' + (open ? 'مشغولة' : 'فاضية') + '</span></div>' +
+        (t.name ? '<div class="room-sub">' + t.label + '</div>' : '') +
+        '<div class="room-timer ' + (open ? '' : 'dim') + '">' + (open ? Z.money(tot(t)) : '&#8212;') + '</div>' +
+        '<div class="room-meta"><span>' + (open ? Z.num(cnt(t)) + ' أصناف' : 'مفيش طلبات') + '</span></div>' +
+        (Z.ui.tableEdit
+          ? '<div class="row" style="margin-top:8px">' +
+            '<button class="btn sm ghost" data-action="rename-table" data-table="' + t.id + '">الاسم</button>' +
+            '<button class="btn sm accent" data-action="remove-table" data-table="' + t.id + '">امسح</button></div>'
+          : '') +
+        '</div>';
+    });
+    html += '</div>';
+
+    html += '<button class="btn block" style="margin-top:14px" data-action="add-table">+ ترابيزة</button>';
+    return html;
+  };
+
+  Z.views.table = function (tableId) {
+    var t = Z.table(tableId);
+    if (!t) return '<div class="empty">الترابيزة مش موجودة</div>';
+    var open = t.orders.length > 0;
+
+    var html = backTop(t.name || t.label, (t.name ? t.label + ' · ' : '') + Z.num(cnt(t)) + ' أصناف',
+      '<span class="badge ' + (open ? '' : 'idle') + '">' + (open ? 'مشغولة' : 'فاضية') + '</span>');
+
+    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(t.orders.length) + ' أصناف</span></div>';
+    html += '<div class="card">';
+    if (!open) {
+      html += '<div class="empty" style="padding:12px">مفيش طلبات على الترابيزة</div>';
+    } else {
+      t.orders.forEach(function (o) {
+        html += '<div class="line-item"><span class="li-name">' + o.name + ' <small>× ' + Z.num(o.qty) + '</small></span>' +
+          '<span style="display:flex;align-items:center;gap:10px"><span class="li-val">' + Z.money(o.price * o.qty) + '</span>' +
+          '<button class="del" data-action="del-table-order" data-table="' + t.id + '" data-order="' + o.id + '" aria-label="امسح" ' +
+          'style="color:var(--muted);font-size:17px;padding:0 4px">&#215;</button></span></div>';
+      });
+    }
+    html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(tot(t)) + '</span></div>';
+    html += '</div>';
+
+    html += '<div class="row" style="margin-top:16px">' +
+      '<button class="btn ghost" data-action="open-menu-add-table" data-table="' + t.id + '">+ طلب</button>' +
+      '<button class="btn accent" data-action="close-table" data-table="' + t.id + '"' + (open ? '' : ' disabled') + '>اقفل الحساب</button>' +
+      '</div>';
+
+    return html;
+  };
+
+  function tableSheet(id) {
+    var t = id ? Z.table(id) : null;
+    var def = t ? (t.name || t.label) : ('ترابيزة ' + Z.num(Z.state.tables.length + 1));
+    var html = X + '<h2>' + (t ? 'اسم الترابيزة' : 'ترابيزة جديدة') + '</h2>' +
+      '<p class="hint">' + (t ? 'غيّر الاسم اللي بيظهر على الشاشة.' : 'اكتب اسم الترابيزة، ولو سيبته هيفضل ' + def + '.') + '</p>' +
+      '<div class="field"><label>الاسم</label><input id="table-name" type="text" value="' + def + '" autocomplete="off"></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="save-table" data-table="' + (id || '') + '">حفظ</button></div>';
+    var layer = document.getElementById('sheet');
+    layer.innerHTML = '<div class="sheet">' + html + '</div>';
+    layer.hidden = false;
+    setTimeout(function () {
+      var el = document.getElementById('table-name');
+      if (el) { el.focus(); try { el.select(); } catch (e) {} }
+    }, 120);
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-action]') : null;
+    if (!t) return;
+    var a = t.getAttribute('data-action');
+    var d = t.dataset || {};
+
+    switch (a) {
+      case 'open-table':
+        Z.nav({ name: 'table', tableId: d.table });
+        break;
+      case 'toggle-table-edit':
+        Z.ui.tableEdit = !Z.ui.tableEdit;
+        Z.render();
+        break;
+      case 'add-table':
+        tableSheet(null);
+        break;
+      case 'rename-table':
+        tableSheet(d.table);
+        break;
+      case 'remove-table': {
+        var rmt = Z.table(d.table);
+        if (!rmt) break;
+        if (rmt.orders.length) { Z.toast('اقفل حساب الترابيزة الأول'); break; }
+        Z.state.tables = Z.state.tables.filter(function (x) { return x.id !== d.table; });
+        Z.save();
+        Z.render();
+        Z.toast('اتمسحت');
+        break;
+      }
+      case 'save-table': {
+        var nm = ((document.getElementById('table-name') || {}).value || '').trim();
+        if (d.table) {
+          var ed = Z.table(d.table);
+          if (ed) ed.name = (nm && nm !== ed.label) ? nm : null;
+        } else {
+          var label = 'ترابيزة ' + Z.num(Z.state.tables.length + 1);
+          Z.state.tables.push({ id: 'tb' + Z.uid(), label: label, name: (nm && nm !== label) ? nm : null, orders: [] });
+        }
+        Z.save();
+        Z.closeSheet();
+        Z.render();
+        Z.toast('اتحفظ');
+        break;
+      }
+      case 'close-table': {
+        var tb = Z.table(d.table);
+        if (!tb || !tb.orders.length) break;
+        var total = tot(tb);
+        var bill = {
+          id: Z.uid(),
+          kind: 'table',
+          roomId: null,
+          roomName: tb.label,
+          name: tb.name || null,
+          startedAt: tb.orders[0].at || Date.now(),
+          closedAt: Date.now(),
+          minutes: 0,
+          hours: 0,
+          timeAmount: 0,
+          orders: tb.orders.map(function (o) { return { name: o.name, price: o.price, qty: o.qty }; }),
+          ordersAmount: total,
+          total: total,
+          payment: null
+        };
+        Z.state.bills.push(bill);
+        tb.orders = [];
+        Z.save();
+        Z.nav({ name: 'bill', billId: bill.id });
+        break;
+      }
+      case 'del-table-order': {
+        var dt = Z.table(d.table);
+        if (dt) {
+          dt.orders = dt.orders.filter(function (o) { return o.id !== d.order; });
+          Z.save();
+          Z.render();
+        }
+        break;
+      }
+      case 'open-menu-add-table':
+        Z.ui.addMode = { kind: 'table', id: d.table };
+        Z.ui.draft = {};
+        Z.ui.filter = 'all';
+        Z.ui.menuEdit = false;
+        Z.nav({ name: 'menu' });
+        break;
+      case 'add-to-table': {
+        var at = Z.table(d.table);
+        var ai = Z.item(d.item);
+        if (at && ai) {
+          at.orders.push({ id: Z.uid(), itemId: ai.id, name: ai.name, price: ai.price, qty: 1, at: Date.now() });
+          Z.save();
+          Z.closeSheet();
+          Z.toast('اتضاف على ' + (at.name || at.label));
+          if (Z.ui.view.name === 'table') Z.render();
+        }
+        break;
+      }
+    }
+  });
 })();
