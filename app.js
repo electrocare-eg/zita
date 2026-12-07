@@ -951,7 +951,7 @@
   }
 
   /* ---------------- data actions ---------------- */
-  function exportData() {
+  function exportData(quiet) {
     var blob = new Blob([JSON.stringify(Z.state, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -960,7 +960,57 @@
     document.body.appendChild(a);
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-    Z.toast('النسخة نزلت على الموبايل');
+    if (!quiet) Z.toast('النسخة نزلت على الموبايل');
+  }
+
+  function realDataInfo() {
+    var s = Z.state;
+    var bills = (s.bills || []).length;
+    var exps = (s.expenses || []).length;
+    var openRooms = (s.rooms || []).filter(function (r) { return r.startedAt || (r.orders && r.orders.length); }).length;
+    var openTables = (s.tables || []).filter(function (t) { return t.orders && t.orders.length; }).length;
+    return {
+      bills: bills,
+      exps: exps,
+      open: openRooms + openTables,
+      total: bills + exps + openRooms + openTables,
+      demo: !!s.demo
+    };
+  }
+
+  function importConfirmSheet() {
+    var info = realDataInfo();
+    var pend = Z.ui.pendingImport;
+    var html = X + '<h2>استيراد نسخة</h2>' +
+      '<p class="hint">استيراد هيمسح بيانات الجهاز الحالية ويحط مكانها النسخة المستوردة.' +
+      (Z.ui.pendingImportName ? ' الملف: ' + Z.ui.pendingImportName + '.' : '') + '</p>';
+
+    if (info.total > 0) {
+      var parts = [];
+      if (info.bills) parts.push(Z.num(info.bills) + (info.bills === 1 ? ' حساب مقفول' : ' حسابات مقفولة'));
+      if (info.exps) parts.push(Z.num(info.exps) + (info.exps === 1 ? ' مصروف' : ' مصروفات'));
+      if (info.open) parts.push(Z.num(info.open) + (info.open === 1 ? ' طلب مفتوح' : ' طلبات مفتوحة'));
+      html += '<div style="background:var(--accent-soft);color:var(--accent);border-radius:14px;padding:12px 14px;' +
+        'font-size:14px;font-weight:600;line-height:1.7;margin-bottom:14px">' +
+        'الجهاز فيه دلوقتي ' + parts.join(' و ') + '. الاستيراد هيمسحها كلها.' +
+        (info.demo ? ' (وفيها بيانات المثال اللي لسه ما اتمسحتش.)' : '') + '</div>';
+    } else {
+      html += '<div style="background:var(--accent-soft);color:var(--accent);border-radius:14px;padding:12px 14px;' +
+        'font-size:14px;font-weight:600;line-height:1.7;margin-bottom:14px">' +
+        'الجهاز مفيهوش حسابات ولا مصروفات مسجّلة، فهيمسح الأصناف والأسعار والإعدادات.</div>';
+    }
+
+    if (Z.ui.importExported) {
+      html += '<div style="background:#EAF7EE;color:#1F6B3A;border-radius:14px;padding:10px 14px;font-size:13px;' +
+        'font-weight:600;margin-bottom:14px">النسخة نزلت على الموبايل ✓</div>';
+    }
+
+    html += '<button class="btn block ghost" style="margin-bottom:10px" data-action="import-export-first">' +
+      (Z.ui.importExported ? 'نزّل نسخة تانية' : 'نزّل نسخة من الحالي الأول') + '</button>' +
+      '<button class="btn block accent" style="margin-bottom:10px" data-action="confirm-import"' + (pend ? '' : ' disabled') + '>' +
+      'استورد وامسح الحالي</button>' +
+      '<button class="btn block ghost" data-action="close-sheet">إلغاء</button>';
+    sheet(html);
   }
 
   function importData(file) {
@@ -969,11 +1019,10 @@
       var data;
       try { data = JSON.parse(String(reader.result)); } catch (e) { Z.toast('الملف مش مقروء'); return; }
       if (!data || !Array.isArray(data.rooms)) { Z.toast('الملف مش نسخة من زيطة'); return; }
-      Z.state = Z.normalize(data);
-      Z.save();
-      closeSheet();
-      Z.setTab('rooms');
-      Z.toast('البيانات رجعت');
+      Z.ui.pendingImport = Z.normalize(data);
+      Z.ui.pendingImportName = file && file.name ? file.name : '';
+      Z.ui.importExported = false;
+      importConfirmSheet();
     };
     reader.readAsText(file);
   }
@@ -1261,6 +1310,24 @@
       case 'export-data':
         exportData();
         break;
+      case 'import-export-first':
+        exportData(true);
+        Z.ui.importExported = true;
+        importConfirmSheet();
+        break;
+      case 'confirm-import': {
+        if (!Z.ui.pendingImport) { Z.toast('مفيش ملف مستورد'); break; }
+        Z.state = Z.ui.pendingImport;
+        Z.ui.pendingImport = null;
+        Z.ui.pendingImportName = '';
+        Z.ui.importExported = false;
+        Z.ui.notice = false;
+        Z.save();
+        closeSheet();
+        Z.setTab('rooms');
+        Z.toast('البيانات رجعت');
+        break;
+      }
       case 'pick-import': {
         var inp = document.getElementById('import-file');
         if (inp) {
