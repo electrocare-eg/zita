@@ -277,15 +277,37 @@
     };
   };
 
+  /* ---------- تعديل الإجمالي ---------- */
+  Z.bill = function (id) {
+    for (var i = 0; i < Z.state.bills.length; i++) {
+      if (Z.state.bills[i].id === id) return Z.state.bills[i];
+    }
+    return null;
+  };
+  Z.billSubtotal = function (b) {
+    return (b && b.subtotal != null) ? b.subtotal : (b ? b.total : 0);
+  };
+  Z.billTotal = function (b) {
+    var sub = Z.billSubtotal(b);
+    var a = b && b.adjust;
+    if (!a || !(a.amount > 0)) return sub;
+    return a.kind === 'discount' ? sub - a.amount : sub + a.amount;
+  };
+
   Z.todayReport = function () {
     var from = dayStart(Date.now());
     var bills = Z.state.bills.filter(function (b) { return b.closedAt >= from; });
     var exps = Z.state.expenses.filter(function (e) { return e.at >= from; });
-    var roomRev = 0, cafeRev = 0, hours = 0;
+    var roomRev = 0, cafeRev = 0, hours = 0, discounts = 0, extras = 0;
     bills.forEach(function (b) {
       roomRev += b.timeAmount || 0;
       cafeRev += b.ordersAmount || 0;
       hours += b.hours || 0;
+      var a = b.adjust;
+      if (a && a.amount > 0) {
+        if (a.kind === 'discount') discounts += a.amount;
+        else extras += a.amount;
+      }
     });
     var exp = exps.reduce(function (a, e) { return a + (Number(e.amount) || 0); }, 0);
     return {
@@ -293,9 +315,11 @@
       expenses: exps,
       roomRev: roomRev,
       cafeRev: cafeRev,
+      discounts: discounts,
+      extras: extras,
       expensesTotal: exp,
       hours: hours,
-      net: roomRev + cafeRev - exp
+      net: roomRev + cafeRev + extras - discounts - exp
     };
   };
 
@@ -657,8 +681,22 @@
       html += '<div class="line-item"><span class="li-name">' + o.name + ' <small>× ' + Z.num(o.qty) + '</small></span>' +
         '<span class="li-val">' + Z.money(o.price * o.qty) + '</span></div>';
     });
-    html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(bill.total) + '</span></div>' +
+    var adj = bill.adjust;
+    if (adj && adj.amount > 0) {
+      var sign = adj.kind === 'discount' ? '&#8722;' : '+';
+      html += '<div class="line-item adj"><span class="li-name">' + (adj.kind === 'discount' ? 'خصم' : 'زيادة') +
+        (adj.reason ? ' <small>' + adj.reason + '</small>' : '') + '</span>' +
+        '<span style="display:flex;align-items:center;gap:10px"><span class="li-val">' + sign + ' ' + Z.money(adj.amount) + '</span>' +
+        (bill.payment ? '' : '<button class="del" data-action="clear-adjust" data-bill="' + bill.id + '" aria-label="امسح" ' +
+          'style="color:var(--muted);font-size:17px;padding:0 4px">&#215;</button>') + '</span></div>';
+    }
+    html += '<div class="line-item total"><span>الإجمالي</span><span class="li-val">' + Z.money(Z.billTotal(bill)) + '</span></div>' +
       '</div>';
+
+    if (!bill.payment) {
+      html += '<button class="btn block ghost" style="margin-top:12px" data-action="open-adjust" data-bill="' + bill.id + '">' +
+        (adj && adj.amount > 0 ? 'غيّر التعديل' : 'تعديل الإجمالي') + '</button>';
+    }
 
     var isTbl = bill.kind === 'table';
     if (bill.payment) {
@@ -686,6 +724,8 @@
     html += '<div class="card">' +
       '<div class="stat-row"><span class="k">إيراد الغرف</span><span class="v">' + Z.money(rep.roomRev) + '</span></div>' +
       '<div class="stat-row"><span class="k">طلبات الكافيه</span><span class="v">' + Z.money(rep.cafeRev) + '</span></div>' +
+      (rep.discounts > 0 ? '<div class="stat-row"><span class="k">خصومات</span><span class="v">&#8722; ' + Z.money(rep.discounts) + '</span></div>' : '') +
+      (rep.extras > 0 ? '<div class="stat-row"><span class="k">زيادات</span><span class="v">+ ' + Z.money(rep.extras) + '</span></div>' : '') +
       '<div class="stat-row"><span class="k">المصروفات</span><span class="v">' + Z.money(rep.expensesTotal) + '</span></div>' +
       '<div class="stat-row"><span class="k">ساعات اللعب</span><span class="v">' + Z.num(rep.hours) + ' ' + Z.hoursCount(rep.hours) + '</span></div>' +
       '<div class="stat-row net"><span class="k">صافي اليوم</span><span class="v">' + Z.money(rep.net) + '</span></div>' +
@@ -730,8 +770,8 @@
       rep.bills.slice().sort(function (a, b) { return b.closedAt - a.closedAt; }).forEach(function (b) {
         html += '<button class="exp-item" style="width:100%;text-align:right" data-action="open-bill" data-bill="' + b.id + '">' +
           '<div><div class="ex-name">' + (b.name || b.roomName) + (b.hours ? ' · ' + Z.hoursLabel(b.hours) : '') + '</div>' +
-          '<div class="ex-cat">' + (b.name ? b.roomName + ' · ' : '') + Z.timeOf(b.closedAt) + ' · ' + (b.payment || 'متدفعش') + '</div></div>' +
-          '<span class="ex-val">' + Z.money(b.total) + '</span></button>';
+          '<div class="ex-cat">' + (b.name ? b.roomName + ' · ' : '') + Z.timeOf(b.closedAt) + ' · ' + (b.payment || 'متدفعش') + (b.adjust ? ' · معدّل' : '') + '</div></div>' +
+          '<span class="ex-val">' + Z.money(Z.billTotal(b)) + '</span></button>';
       });
       html += '</div>';
     }
@@ -801,6 +841,8 @@
       timeAmount: t.timeAmount,
       orders: r.orders.map(function (o) { return { name: o.name, price: o.price, qty: o.qty }; }),
       ordersAmount: t.ordersAmount,
+      subtotal: t.total,
+      adjust: null,
       total: t.total,
       payment: null
     };
@@ -946,6 +988,30 @@
   }
 
   /* ---------------- click delegation ---------------- */
+  function adjustSheet(billId) {
+    var bill = Z.bill(billId);
+    if (!bill) return;
+    var cur = bill.adjust && bill.adjust.amount > 0 ? bill.adjust : null;
+    var kind = cur ? cur.kind : (Z.ui.adjKind || 'discount');
+    Z.ui.adjKind = kind;
+    sheet(X + '<h2>تعديل الإجمالي</h2>' +
+      '<p class="hint">الإجمالي دلوقتي ' + Z.money(Z.billSubtotal(bill)) + '. اخصم منه أو زوّد عليه.</p>' +
+      '<div class="chips" id="adj-kind-chips">' +
+      '<button class="chip ' + (kind === 'discount' ? 'on' : '') + '" data-action="adj-kind" data-kind="discount">خصم</button>' +
+      '<button class="chip ' + (kind === 'extra' ? 'on' : '') + '" data-action="adj-kind" data-kind="extra">زيادة</button>' +
+      '</div>' +
+      '<div class="field"><label>المبلغ (جنيه)</label><input id="adj-amount" type="number" inputmode="decimal" min="0" step="1" value="' +
+      (cur ? cur.amount : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label>السبب (اختياري)</label><input id="adj-reason" type="text" value="' +
+      (cur && cur.reason ? cur.reason : '') + '" placeholder="مثال: العميل صاحبي" autocomplete="off"></div>' +
+      '<div class="sheet-actions"><button class="btn ghost" data-action="close-sheet">إلغاء</button>' +
+      '<button class="btn" data-action="save-adjust" data-bill="' + bill.id + '">حفظ</button></div>');
+    setTimeout(function () {
+      var el = document.getElementById('adj-amount');
+      if (el) { el.focus(); try { el.select(); } catch (e) {} }
+    }, 120);
+  }
+
   document.addEventListener('click', function (e) {
     var layer = document.getElementById('sheet');
     if (!layer.hidden && e.target === layer) { closeSheet(); return; }
@@ -1066,6 +1132,41 @@
       case 'open-bill':
         Z.nav({ name: 'bill', billId: d.bill });
         break;
+      case 'open-adjust':
+        adjustSheet(d.bill);
+        break;
+      case 'adj-kind': {
+        Z.ui.adjKind = d.kind;
+        var achips = document.querySelectorAll('#adj-kind-chips .chip');
+        for (var ci = 0; ci < achips.length; ci++) {
+          achips[ci].classList.toggle('on', achips[ci].getAttribute('data-kind') === d.kind);
+        }
+        break;
+      }
+      case 'save-adjust': {
+        var ab = Z.bill(d.bill);
+        if (!ab || ab.payment) break;
+        var amtEl = document.getElementById('adj-amount');
+        var rsnEl = document.getElementById('adj-reason');
+        var amt = Number((amtEl || {}).value || 0);
+        if (!(amt > 0)) { Z.toast('اكتب مبلغ صح'); break; }
+        if (Z.ui.adjKind === 'discount' && amt > Z.billSubtotal(ab)) { Z.toast('الخصم أكبر من الإجمالي'); break; }
+        ab.adjust = { kind: Z.ui.adjKind, amount: amt, reason: (rsnEl && rsnEl.value ? rsnEl.value.trim() : '') };
+        Z.save();
+        closeSheet();
+        Z.render();
+        Z.toast('الإجمالي بقى ' + Z.money(Z.billTotal(ab)));
+        break;
+      }
+      case 'clear-adjust': {
+        var cb = Z.bill(d.bill);
+        if (!cb || cb.payment) break;
+        cb.adjust = null;
+        Z.save();
+        Z.render();
+        Z.toast('رجع الإجمالي ' + Z.money(Z.billTotal(cb)));
+        break;
+      }
 
       /* menu editing */
       case 'toggle-edit':
@@ -1356,6 +1457,8 @@
           timeAmount: 0,
           orders: tb.orders.map(function (o) { return { name: o.name, price: o.price, qty: o.qty }; }),
           ordersAmount: total,
+          subtotal: total,
+          adjust: null,
           total: total,
           payment: null
         };
