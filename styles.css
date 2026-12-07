@@ -615,3 +615,5 @@ button { cursor: pointer; border: 0; background: none; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+.line-item.adj .li-val{color:var(--accent);font-weight:700}
