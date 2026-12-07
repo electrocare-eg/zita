@@ -83,6 +83,14 @@
     return Z.num(h) + ' ساعة';
   };
 
+  /* ١ ترابيزة / ترابيزتين / ٤ ترابيزات */
+  Z.tablesCount = function (n) {
+    if (n === 1) return 'ترابيزة واحدة';
+    if (n === 2) return 'ترابيزتين';
+    if (n >= 3 && n <= 10) return Z.num(n) + ' ترابيزات';
+    return Z.num(n) + ' ترابيزة';
+  };
+
   /* ١ ساعة / ساعتين / ٤ ساعات */
   Z.hoursCount = function (h) {
     if (h === 1) return 'ساعة';
@@ -1021,9 +1029,11 @@
           var qty = Z.ui.draft[k];
           if (qty > 0 && addToTarget(am, k, qty)) n += qty;
         });
+        var tgt = am ? (am.kind === 'table' ? Z.table(am.id) : Z.room(am.id)) : null;
+        var tgtName = tgt ? Z.display(tgt) : '';
         Z.ui.draft = {};
         Z.ui.addMode = null;
-        if (n) Z.toast('اتضاف ' + Z.num(n) + ' على الغرفة');
+        if (n) Z.toast('اتضاف ' + Z.num(n) + (tgtName ? ' على ' + tgtName : ''));
         if (Z.ui.stack.length > 1) { try { history.back(); } catch (err) { Z.render(); } }
         else Z.setTab('menu');
         break;
@@ -1206,7 +1216,7 @@
   Z.views.tables = function () {
     var s = Z.state;
     var busy = s.tables.filter(function (t) { return t.orders.length; }).length;
-    var html = head('الصالة', Z.num(s.tables.length) + ' ترابيزة · ' + Z.num(busy) + ' مشغولة',
+    var html = head('الصالة', Z.tablesCount(s.tables.length) + ' · ' + Z.num(busy) + ' مشغولة',
       '<button class="btn sm ' + (Z.ui.tableEdit ? '' : 'ghost') + '" data-action="toggle-table-edit">' +
       (Z.ui.tableEdit ? 'خلصت' : 'تعديل') + '</button>');
 
@@ -1244,7 +1254,7 @@
     var html = backTop(t.name || t.label, (t.name ? t.label + ' · ' : '') + Z.num(cnt(t)) + ' أصناف',
       '<span class="badge ' + (open ? '' : 'idle') + '">' + (open ? 'مشغولة' : 'فاضية') + '</span>');
 
-    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(t.orders.length) + ' أصناف</span></div>';
+    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(cnt(t)) + ' أصناف</span></div>';
     html += '<div class="card">';
     if (!open) {
       html += '<div class="empty" style="padding:12px">مفيش طلبات على الترابيزة</div>';
