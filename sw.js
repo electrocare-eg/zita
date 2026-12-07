@@ -1,5 +1,5 @@
 /* زيطة — offline cache */
-var CACHE = 'zita-v2';
+var CACHE = 'zita-v3';
 var ASSETS = [
   './',
   './index.html',
