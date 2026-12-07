@@ -486,8 +486,7 @@
       '<span class="li-val" data-amt data-room="' + r.id + '">' + Z.money(t.timeAmount) + '</span></div>' +
       '</div>';
 
-    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(t.ordersCount) + ' أصناف</span>' +
-      '<button class="btn sm" data-action="open-menu-add" data-room="' + r.id + '">+ طلب</button></div>';
+    html += '<div class="section-title"><span>الطلبات &#8212; ' + Z.num(t.ordersCount) + ' أصناف</span></div>';
 
     html += '<div class="card">';
     if (!r.orders.length) {
